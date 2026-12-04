@@ -1828,7 +1828,9 @@ class Glm5NextSparseAttention(nn.Module):
                 output = sparse_mla_attention_nax(
                     q_latent, kv_latent_native, topk_indices, self.scale
                 )
-                if output is None and Kv >= 4096:
+                # Local fix (2026-11-24): the native kernel accepts only 64 or 32 heads and throws
+                # otherwise (e.g. 16 per rank in a 4-way tensor split); let those fall through.
+                if output is None and Kv >= 4096 and q_latent.shape[1] in (32, 64):
                     # NoPE: zero-width rope parts select the latent-only kernel.
                     q_pe = mx.zeros(q_latent.shape[:-1] + (0,), dtype=native_dtype)
                     k_pe = mx.zeros(kv_latent.shape[:-1] + (0,), dtype=native_dtype)
