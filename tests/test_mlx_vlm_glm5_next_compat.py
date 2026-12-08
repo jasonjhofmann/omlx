@@ -2785,6 +2785,14 @@ def test_native_sparse_mla_nope_matches_zero_rope(L, K, width, heads):
     assert _mismatches(nope, rope) == 0
 
 
+def test_native_sparse_mla_declines_sixteen_heads():
+    """A 4-way tensor split of GLM-5.3 leaves 16 heads on a rank."""
+    if not attention_fast.is_native_available():
+        pytest.skip("GLM MoE DSA native extension is unavailable")
+    q, kv, idx = _smla_inputs(64, 4100, 2051, H=16)
+    assert _smla_native(q, kv, idx, 256**-0.5) is None
+
+
 @pytest.mark.parametrize(
     "L,K,width,pe",
     # The 3-slot tail of GLM's 2051-slot selection; early rows whose causal

@@ -447,6 +447,7 @@ def sparse_mla_attention(
         or k_pe.shape[-1] != D_PE
         or D_LATENT != 512
         or D_PE not in (0, 64)
+        or H not in (32, 64)
         or q_latent.dtype not in (mx.float16, mx.bfloat16)
         or q_pe.dtype != q_latent.dtype
         or kv_latent.dtype != q_latent.dtype
