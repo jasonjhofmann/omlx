@@ -68,6 +68,18 @@ class TestDetectThinkingDefault:
         """Directory without any template file returns None."""
         assert detect_thinking_default(tmp_path) is None
 
+    def test_python_template_reports_its_thinking_default(self, tmp_path):
+        """Kimi K3.1 declares its thinking switch in tokenization_kimi.py."""
+        (tmp_path / "tokenization_kimi.py").write_text(
+            "class TikTokenTokenizer:\n"
+            "    def apply_chat_template(self,\n"
+            "                            conversation,\n"
+            "                            thinking: bool = True,\n"
+            "                            **kwargs):\n"
+            "        return ''\n"
+        )
+        assert detect_thinking_default(tmp_path) is True
+
     def test_laguna_template_uses_recommended_serving_default(self, tmp_path):
         """Laguna's effective default follows Poolside's serving recommendation."""
         (tmp_path / "config.json").write_text(json.dumps({"model_type": "laguna"}))
