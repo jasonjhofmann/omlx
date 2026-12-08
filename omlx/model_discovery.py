@@ -950,6 +950,22 @@ def _read_chat_template_text(model_path: Path) -> str | None:
     return None
 
 
+_PYTHON_THINKING_DEFAULT = re.compile(
+    r"def apply_chat_template\([^)]*?\bthinking\s*:\s*bool\s*=\s*(True|False)\b"
+)
+
+
+def _python_template_thinking_default(model_path: Path) -> bool | None:
+    # Kimi K3 and K3.1 render their prompt in tokenization_kimi.py, and mlx-lm
+    # passes enable_thinking to its apply_chat_template as ``thinking``.
+    try:
+        source = (model_path / "tokenization_kimi.py").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    match = _PYTHON_THINKING_DEFAULT.search(source)
+    return match.group(1) == "True" if match else None
+
+
 def detect_thinking_default(
     model_path: Path, template_text: str | None = None
 ) -> bool | None:
@@ -966,7 +982,9 @@ def detect_thinking_default(
     if template_text is None:
         template_text = _read_chat_template_text(model_path)
 
-    if not template_text or "enable_thinking" not in template_text:
+    if not template_text:
+        return _python_template_thinking_default(model_path)
+    if "enable_thinking" not in template_text:
         return None
 
     # Laguna's Jinja initializes the flag to false for direct tokenizer calls,
