@@ -323,6 +323,7 @@ class RuntimeTelemetry:
         *,
         processed_tokens: int,
         total_tokens: int,
+        request_id: int | None = None,
     ) -> None:
         """Publish MLX-LM's real chunk-level prompt progress.
 
@@ -330,11 +331,17 @@ class RuntimeTelemetry:
         prefill chunk. The normal oMLX dashboard consumes the same signal; the
         distributed worker previously threw it away and could therefore show
         only a completed prefill rate after the first generated token.
+
+        A request MLX-LM serves alone has no batch UID, so its response queue
+        reports it with ``request_id``. A batched request is reported by UID.
         """
 
         now = float(self._clock())
         with self._lock:
-            request_id = self._uid_to_request.get(uid)
+            if request_id is None:
+                request_id = self._uid_to_request.get(uid)
+            elif request_id in self._request_to_uid:
+                return
             sample = self._requests.get(request_id) if request_id is not None else None
             if sample is None:
                 return
@@ -1116,6 +1123,14 @@ class _TelemetryQueue:
                 self._telemetry.register_context(self._request_id, item)
             elif hasattr(item, "token") and hasattr(item, "finish_reason"):
                 self._telemetry.observe_token(self._request_id)
+            elif isinstance(item, tuple):
+                # MLX-LM queues (processed, total) for each prompt chunk it reads.
+                self._telemetry.observe_prefill_progress(
+                    None,
+                    processed_tokens=item[0],
+                    total_tokens=item[1],
+                    request_id=self._request_id,
+                )
         return self._queue.put(item, *args, **kwargs)
 
 

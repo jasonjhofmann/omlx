@@ -224,6 +224,69 @@ def test_queue_observer_preserves_mlx_lm_queue_contract():
     assert snapshot["completion_tokens_total"] == 1
 
 
+def test_queue_observer_publishes_one_request_prefill_progress():
+    """MLX-LM's one-request path reports each prompt chunk as a queue tuple."""
+
+    clock = _Clock()
+    telemetry = RuntimeTelemetry(_Marker(), clock=clock, publish_interval=0)
+    target = _Queue()
+    queue = _TelemetryQueue(target, telemetry)
+    # ``_serve_single`` queues the context before it looks up the prompt cache,
+    # so the count is still the dataclass default when the observer sees it.
+    context = SimpleNamespace(prompt=list(range(12_000)), prompt_cache_count=-1)
+
+    clock.value = 0.25
+    queue.put(context)
+    assert queue.put((0, 8_000)) == "queued"
+    clock.value = 2.25
+    queue.put((2_000, 8_000))
+
+    request = telemetry.snapshot()["last_request"]
+    assert request["status"] == "running"
+    assert request["ttft_seconds"] is None
+    assert request["prefill_tps"] == 1_000.0
+    assert request["prefill_progress"] == {
+        "active": True,
+        "processed": 2_000,
+        "total": 8_000,
+        "speed": 1_000.0,
+        "average_speed": 1_000.0,
+        "eta": 6.0,
+        "elapsed": 2.0,
+    }
+
+    clock.value = 8.25
+    queue.put((8_000, 8_000))
+    assert telemetry.has_active_prefill() is False
+    queue.put(SimpleNamespace(token=7, finish_reason=None))
+    progress = telemetry.snapshot()["last_request"]["prefill_progress"]
+    assert progress["active"] is False
+    assert progress["processed"] == 8_000
+
+    # MLX-LM turns the same tuples into keepalive frames, so each one still
+    # reaches the real queue unchanged.
+    assert [item[0] for item in target.items[1:4]] == [
+        (0, 8_000),
+        (2_000, 8_000),
+        (8_000, 8_000),
+    ]
+
+    # A batched request is reported by UID. Its queue carries the same tuple
+    # later, after the batch step, and that copy must not move the reading.
+    queue.put(None)
+    batched = _TelemetryQueue(_Queue(), telemetry)
+    batched.put(context)
+    telemetry.bind_pending_uid((73,))
+    clock.value = 10.0
+    telemetry.observe_prefill_progress(73, processed_tokens=2_000, total_tokens=8_000)
+    clock.value = 11.0
+    batched.put((2_000, 8_000))
+    clock.value = 12.0
+    telemetry.observe_prefill_progress(73, processed_tokens=4_000, total_tokens=8_000)
+    active = telemetry.snapshot()["active_request_metrics"]
+    assert [item["prefill_progress"]["speed"] for item in active] == [1_000.0]
+
+
 def test_shared_uid_removal_terminates_the_waiting_response_queue():
     telemetry = RuntimeTelemetry(_Marker(), publish_interval=0)
     target = _Queue()
