@@ -812,6 +812,45 @@ def shared_link_addresses(
     return links[0]
 
 
+def shared_rdma_cables(
+    source: HostInterfaces,
+    peer: HostInterfaces,
+    *,
+    verify: LinkVerifier | None = None,
+) -> tuple[tuple[LinkEndpoint, LinkEndpoint], ...]:
+    """Both ends of every RDMA cable two hosts share, in an order they agree on.
+
+    MLX's JACCL mesh takes a list of RDMA devices per peer and splits a large
+    message over them. Wire ``w`` must be the same cable seen from either end,
+    so the cables are ordered by their two addresses, which both ends read
+    identically. A port is used once: a second address on a cable that is
+    already listed adds no wire. ``verify`` drops a cable that does not answer.
+    """
+
+    cables = sorted(
+        (
+            (link, link.source, link.peer)
+            for link in _candidate_links(source, peer)
+            if link.kind == "rdma" and link.source is not None and link.peer is not None
+        ),
+        key=lambda cable: sorted(
+            int(ipaddress.IPv4Address(end.address)) for end in cable[1:]
+        ),
+    )
+    chosen: list[tuple[LinkEndpoint, LinkEndpoint]] = []
+    for link, source_end, peer_end in cables:
+        if any(
+            source_end.interface == used_source.interface
+            or peer_end.interface == used_peer.interface
+            for used_source, used_peer in chosen
+        ):
+            continue
+        if verify is not None and not verify(link)[0]:
+            continue
+        chosen.append((source_end, peer_end))
+    return tuple(chosen)
+
+
 def link_warnings(
     source: HostInterfaces, peer: HostInterfaces, link: SharedLink
 ) -> tuple[str, ...]:

@@ -28,7 +28,7 @@ from typing import Any
 
 from .link_bandwidth import bandwidth_between, bandwidth_graph, slowest_link_in
 from .planner import ModelLayout, NodeBudget, PlanningError, ShardPlan, plan_hybrid
-from .transport import shared_link_addresses
+from .transport import LinkVerifier, shared_link_addresses, shared_rdma_cables
 
 # Tensor parallelism is the chatty axis: an all-reduce per layer per token. It is
 # only worth spanning nodes that share a fast link.
@@ -378,7 +378,7 @@ def choose_backend(transports: Sequence[Any]) -> tuple[str, str]:
 class RDMAMatrix:
     """The per-peer RDMA paths a jaccl deployment needs, or why there are none."""
 
-    rows: tuple[tuple[str | None, ...], ...] = ()
+    rows: tuple[tuple[str | tuple[str, ...] | None, ...], ...] = ()
     reason: str = ""
 
     @property
@@ -388,12 +388,17 @@ class RDMAMatrix:
     def to_dict(self) -> dict[str, Any]:
         return {
             "ok": self.ok,
-            "rows": [list(row) for row in self.rows],
+            "rows": [
+                [list(path) if isinstance(path, tuple) else path for path in row]
+                for row in self.rows
+            ],
             "reason": self.reason,
         }
 
 
-def build_rdma_matrix(interfaces: Sequence[Any]) -> RDMAMatrix:
+def build_rdma_matrix(
+    interfaces: Sequence[Any], *, verify: LinkVerifier | None = None
+) -> RDMAMatrix:
     """Assemble the RDMA connectivity matrix ``ClusterDeployment`` demands.
 
     ``choose_backend`` answers "jaccl" the moment an RDMA device is detected,
@@ -411,7 +416,11 @@ def build_rdma_matrix(interfaces: Sequence[Any]) -> RDMAMatrix:
     hosts is also the only form that survives macOS renumbering a port.
 
     Entry ``[i][j]`` is the RDMA device rank ``i`` uses to reach rank ``j``,
-    with a null diagonal, matching MLX's own hostfile.
+    with a null diagonal, matching MLX's own hostfile. When every pair of hosts
+    shares more than one RDMA cable that passes ``verify``, the entry is the
+    list of devices, one per cable, and JACCL splits large messages over them.
+    JACCL uses as many cables as the least-connected pair has, so every entry
+    lists that many.
     """
 
     if len(interfaces) < 2:
@@ -429,11 +438,14 @@ def build_rdma_matrix(interfaces: Sequence[Any]) -> RDMAMatrix:
         )
 
     rows: list[tuple[str | None, ...]] = []
+    cables: list[tuple[tuple[str, ...] | None, ...]] = []
     for index, source in enumerate(interfaces):
         row: list[str | None] = []
+        cable_row: list[tuple[str, ...] | None] = []
         for peer_index, peer in enumerate(interfaces):
             if index == peer_index:
                 row.append(None)
+                cable_row.append(None)
                 continue
             link = shared_link_addresses(source, peer)
             endpoint = link.source
@@ -456,10 +468,27 @@ def build_rdma_matrix(interfaces: Sequence[Any]) -> RDMAMatrix:
                     )
                 )
             row.append(f"rdma_{endpoint.interface}")
+            cable_row.append(
+                tuple(
+                    f"rdma_{source_end.interface}"
+                    for source_end, _ in shared_rdma_cables(source, peer, verify=verify)
+                )
+            )
         rows.append(tuple(row))
+        cables.append(tuple(cable_row))
+
+    wires = min(len(path) for row in cables for path in row if path is not None)
+    if wires < 2:
+        return RDMAMatrix(
+            rows=tuple(rows),
+            reason=f"every pair of {len(interfaces)} hosts has an RDMA path",
+        )
     return RDMAMatrix(
-        rows=tuple(rows),
-        reason=f"every pair of {len(interfaces)} hosts has an RDMA path",
+        rows=tuple(
+            tuple(None if path is None else path[:wires] for path in row)
+            for row in cables
+        ),
+        reason=f"every pair of {len(interfaces)} hosts has {wires} RDMA cables",
     )
 
 
