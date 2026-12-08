@@ -890,7 +890,9 @@ def _resolve_fabric(
             for warning in link_warnings(interfaces[source], interfaces[peer], link)
         )
     )
-    matrix = build_rdma_matrix([interfaces[host] for host in hosts])
+    matrix = build_rdma_matrix(
+        [interfaces[host] for host in hosts], verify=verify_once
+    )
     rdma = matrix.to_dict()
     unverified_rdma = next(
         (link for link in pair_links if not link.ok or link.kind != "rdma"),

@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from omlx.cluster.autoconfigure import (
+    build_rdma_matrix,
     candidate_tensor_parallel_sizes,
     choose_backend,
     choose_parallelism,
@@ -1418,6 +1419,112 @@ def test_a_mesh_gives_each_pair_its_own_port_not_one_per_host():
         ("rdma_en1", None, "rdma_en2"),
         ("rdma_en1", "rdma_en2", None),
     )
+
+
+def test_two_cables_between_a_pair_become_two_wires_in_the_same_order_at_both_ends():
+    # The second cable is plugged into differently numbered ports at each end,
+    # and each Mac would list its own ports in a different cable order.
+    pair = [
+        _interfaces(
+            "a",
+            [("en2", "10.10.12.1", 24), ("en4", "10.11.12.1", 24)],
+            rdma={"en2", "en4"},
+        ),
+        _interfaces(
+            "b",
+            [("en6", "10.10.12.2", 24), ("en3", "10.11.12.2", 24)],
+            rdma={"en3", "en6"},
+        ),
+    ]
+
+    matrix = build_rdma_matrix(pair)
+
+    # Wire 0 is the 10.10.12.0 cable and wire 1 the 10.11.12.0 cable for both.
+    assert matrix.to_dict() == {
+        "ok": True,
+        "rows": [
+            [None, ["rdma_en2", "rdma_en4"]],
+            [["rdma_en6", "rdma_en3"], None],
+        ],
+        "reason": "every pair of 2 hosts has 2 RDMA cables",
+    }
+
+
+def test_a_cable_that_does_not_answer_is_not_a_wire():
+    pair = [
+        _interfaces(
+            name,
+            [("en2", f"10.10.12.{host}", 24), ("en4", f"10.11.12.{host}", 24)],
+            rdma={"en2", "en4"},
+        )
+        for name, host in (("a", 1), ("b", 2))
+    ]
+
+    def only_the_first_cable_answers(link):
+        return link.source.address.startswith("10.10."), link.reason
+
+    matrix = build_rdma_matrix(pair, verify=only_the_first_cable_answers)
+
+    assert matrix.to_dict() == {
+        "ok": True,
+        "rows": [[None, "rdma_en2"], ["rdma_en2", None]],
+        "reason": "every pair of 2 hosts has an RDMA path",
+    }
+
+
+def test_a_mesh_uses_only_as_many_cables_as_its_least_connected_pair():
+    mesh = [
+        _interfaces(
+            "a",
+            [
+                ("en1", "10.10.12.1", 24),
+                ("en2", "10.10.13.1", 24),
+                ("en4", "10.11.12.1", 24),
+            ],
+            rdma={"en1", "en2", "en4"},
+        ),
+        _interfaces(
+            "b",
+            [
+                ("en1", "10.10.12.2", 24),
+                ("en2", "10.10.23.2", 24),
+                ("en4", "10.11.12.2", 24),
+            ],
+            rdma={"en1", "en2", "en4"},
+        ),
+        _interfaces(
+            "c",
+            [("en1", "10.10.13.3", 24), ("en2", "10.10.23.3", 24)],
+            rdma={"en1", "en2"},
+        ),
+    ]
+
+    matrix = build_rdma_matrix(mesh)
+
+    # b and c share one cable, so the second a-b cable is left out and the
+    # matrix is the one-cable matrix, device names and not lists.
+    assert matrix.rows == (
+        (None, "rdma_en1", "rdma_en2"),
+        ("rdma_en1", None, "rdma_en2"),
+        ("rdma_en1", "rdma_en2", None),
+    )
+
+
+def test_two_addresses_on_one_cable_are_one_wire():
+    pair = [
+        _interfaces(
+            "a",
+            [("en2", "10.10.12.1", 24), ("en2", "10.11.12.1", 24)],
+            rdma={"en2"},
+        ),
+        _interfaces(
+            "b",
+            [("en2", "10.10.12.2", 24), ("en2", "10.11.12.2", 24)],
+            rdma={"en2"},
+        ),
+    ]
+
+    assert build_rdma_matrix(pair).rows == ((None, "rdma_en2"), ("rdma_en2", None))
 
 
 def test_a_mac_without_rdma_is_named_so_the_fallback_to_ring_is_explainable():
